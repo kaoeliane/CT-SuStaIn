@@ -28,7 +28,7 @@ read_ct_visits <- function(path) {
 }
 
 # Observation model and continuous-time transitions.
-stage_means <- function(order, z_max = 4) {
+stage_means <- function(order, z_max = 5) {
     stopifnot(identical(sort(as.integer(order)), 1:9))
     pos <- match(1:9, order)
     vapply(0:2, function(b) {
@@ -217,8 +217,9 @@ polish <- function(objective, start, penalized) {
         last
     }
     k <- (length(start)+1L) %/% 10L
-    low <- c(rep(log(1e-6), 9L*k), rep(-Inf, k-1L))
-    high <- c(rep(log(50), 9L*k), rep(Inf, k-1L))
+    bound <- if (penalized) 15 else Inf
+    low <- c(rep(log(.01), 9L*k), rep(-bound, k-1L))
+    high <- c(rep(log(50), 9L*k), rep(bound, k-1L))
     trial <- function(x, ftol, gtol, it, memory) {
         optim(x, function(y) eval(y)$value, function(y) eval(y)$gradient, method = "L-BFGS-B",
               lower = low, upper = high, control = list(factr = ftol/.Machine$double.eps,
@@ -228,8 +229,9 @@ polish <- function(objective, start, penalized) {
     if (penalized) {
         x <- start
         for (i in 1:3) {
-            x <- trial(x, 2.3e-16, 1e-7, 1000L, 16L)$par
-            if (max(abs(eval(x)$gradient)) < 1e-4) break
+            step <- trial(x, 1e-15, 1e-10, 700L, 30L)
+            if (is.finite(step$value) && step$value <= eval(x)$value + 1e-9)
+                x <- step$par
         }
     } else {
         opt <- trial(start, 1e-12, 1e-8, 500L, 10L)
@@ -249,6 +251,9 @@ polish <- function(objective, start, penalized) {
     g <- result$gradient
     eps <- if (penalized) 1e-8 else log1p(1e-6)
     g[(x <= low + eps & g > 0) | (x >= high - eps & g < 0)] <- 0
+    if (!penalized && (opt$convergence != 0L || max(abs(g)) >= .001 ||
+                       result$value > initial + 1e-8))
+        stop("The preliminary fit did not converge for this event order.")
     list(point = x, value = result$value, gradient = result$gradient, projected_score = max(abs(g)),
          log_likelihood = result$log_likelihood)
 }
@@ -324,24 +329,21 @@ random_starts <- function(seed, subtypes) {
         else assign(".Random.seed", old_seed, envir = .GlobalEnv)
     })
     RNGkind("Mersenne-Twister", "Inversion", "Rejection")
+    set.seed(seed)
     starts <- vector("list", 4L)
     seen <- character()
     for (i in seq_along(starts)) {
-        # The first start uses equal weights and unit rates.
-        base <- seed + (i-1L)*10007L
-        set.seed(base)
-        f <- if (i == 1L) rep(1, subtypes) else rexp(subtypes)
-        rates <- if (i == 1L) matrix(1, subtypes, 9L) else
-            matrix(pmin(50, pmax(1e-6, rlnorm(9L*subtypes))), subtypes, byrow = TRUE)
-        set.seed(base + 701003L)
+        # Treat permutations of the same set of event orders as one start.
         repeat {
             orders <- replicate(subtypes, random_legal_order(), simplify = FALSE)
-            key <- paste(vapply(orders, sequence_key, ""), collapse = "/")
+            key <- paste(sort(vapply(orders, sequence_key, "")), collapse = "/")
             if (!key %in% seen) break
         }
         seen <- c(seen, key)
-        set.seed(base + 1L)
-        sweeps <- t(replicate(40L, c(sample.int(subtypes), replicate(subtypes, sample.int(9L)))))
+        r <- .65 * exp(rnorm(9L*subtypes, sd = .25))
+        rates <- matrix(pmin(50/1.01, pmax(.0101, r)), subtypes, byrow = TRUE)
+        f <- rgamma(subtypes, shape = 1)
+        sweeps <- t(replicate(160L, c(sample.int(subtypes), replicate(subtypes, sample.int(9L)))))
         starts[[i]] <- list(orders = orders, rates = rates, fractions = f/sum(f), sweeps = sweeps)
     }
     starts
@@ -358,14 +360,14 @@ em_start <- function(data, start, get_emission) {
     stationary <- 0L
     state <- function() evaluate_rates(data, lapply(orders, get_emission), rates, fractions, pi)
     fit <- state()
-    # Step 1 uses the unpenalized likelihood.
+    # Use a gamma prior for rate updates, then refine the unpenalized likelihood.
     for (i in seq_len(nrow(start$sweeps))) {
-        old <- fit$ll
-        fractions <- fit$fractions
+        old <- fit$ll + gamma_log_prior(rates)
+        f <- pmax(fit$fractions, 1e-8)
+        fractions <- f/sum(f)
         for (s in seq_along(orders)) {
             st <- fit$stats[[s]]
-            identified <- st$exposure > 0
-            rates[s, identified] <- pmin(50, pmax(1e-6, st$events[identified]/st$exposure[identified]))
+            rates[s, ] <- pmin(50, pmax(.01, (st$events + .1625)/(st$exposure + .25)))
         }
         fit <- state()
         moved <- greedy_sweep(data, orders, get_emission, fit, fractions, pi, start$sweeps[i, ])
@@ -373,10 +375,18 @@ em_start <- function(data, start, get_emission) {
             orders <- moved
             fit <- state()
         }
-        relative <- (fit$ll - old)/max(1, abs(old))
-        stationary <- if (relative < 1e-4) stationary+1L else 0L
+        relative <- (fit$ll + gamma_log_prior(rates) - old)/max(1, abs(old))
+        small_score <- all(vapply(seq_along(orders), function(s) {
+            st <- fit$stats[[s]]
+            r <- rates[s, ]
+            g <- r*(st$exposure + .25) - st$events - .1625
+            g[(abs(r-.01) <= 1e-12+1e-8*.01 & g>0) | (abs(r-50) <= 1e-12+1e-8*50 & g<0)] <- 0
+            max(abs(g)) <= .001 * max(1, st$intervals)
+        }, logical(1L)))
+        stationary <- if (relative < 1e-4 && small_score) stationary+1L else 0L
         if (stationary >= 3L) break
     }
+    if (stationary < 3L) stop("EM did not converge within 160 iterations.")
     opt <- polish(fixed_objective(data, orders, pi, penalized = FALSE), encode(rates, fractions), FALSE)
     c(list(orders = orders, nll = opt$value, iterations = i), decode(opt$point))
 }
@@ -462,7 +472,7 @@ scan_joint <- function(data, orders, x, pi, get_emission) {
 }
 
 # Fit each of the four starts, calibrate once, then refit with the rate penalty.
-ct_search <- function(data, subtypes = 2L, seed = 913092703L) {
+ct_search <- function(data, subtypes = 2L, seed = 41827L) {
     starts <- random_starts(seed, subtypes)
     pi_tolerance <- 1e-10
     get_emission <- emission_cache(data)
@@ -474,9 +484,11 @@ ct_search <- function(data, subtypes = 2L, seed = 913092703L) {
     winner <- which.min(vapply(fits, "[[", 0., "nll"))
     pre <- fits[[winner]]
     k <- length(pre$orders)
-    orders <- pre$orders
-    rates <- pre$rates
-    f <- pre$fractions
+    # Order the preliminary subtypes by the position of E1.
+    idx <- order(vapply(pre$orders, function(o) match(4L, o), integer(1L)))
+    orders <- pre$orders[idx]
+    rates <- pre$rates[idx, , drop = FALSE]
+    f <- pre$fractions[idx]
 
     # The calibrated entry probabilities remain fixed during step 3.
     pi <- calibrate_pi(data, orders, f, pi_tolerance)
@@ -493,16 +505,17 @@ ct_search <- function(data, subtypes = 2L, seed = 913092703L) {
         orders <- scan$orders
         fit <- polish(fixed_objective(data, orders, pi), fit$point, TRUE)
     }
-    if (max(abs(fit$gradient)) > .001)
-        stop("Final gradient exceeded the tolerance of 0.001.")
+    if (fit$projected_score/data$n > 1e-5)
+        stop("The projected gradient per participant exceeded 0.00001.")
     pars <- decode(fit$point)
-    # Give the fitted sequences stable labels using the event IDs alone.
-    idx <- order(vapply(orders, sequence_key, ""), method = "radix")
-    list(orders = orders[idx], rates = pars$rates[idx, , drop = FALSE],
-         fractions = pars$fractions[idx], pi = pi, objective = fit$value,
+    # Label the fitted orders consistently for display, with H1 before E1.
+    show <- order(vapply(orders, sequence_key, ""), method = "radix")
+    list(orders = orders[show], rates = pars$rates[show, , drop = FALSE],
+         fractions = pars$fractions[show],
+         pi = pi, objective = fit$value, seed = seed, z_max = 5,
          score = fit$projected_score/data$n, log_likelihood = fit$log_likelihood,
-         winner = winner, starts = fits, preliminary_orders = pre$orders[idx],
-         preliminary_fractions = f[idx], preliminary_rates = rates[idx, , drop = FALSE],
+         winner = winner, starts = fits, preliminary_orders = pre$orders[idx[show]],
+         preliminary_fractions = f[show], preliminary_rates = rates[show, , drop = FALSE],
          neighborhood_gain = scan$gain, joint_moves = moves)
 }
 
@@ -534,8 +547,81 @@ ct_posteriors <- function(data, fit) {
         prob[rows, ] <- by_subtype[[s]][rows, , drop = FALSE]
     }
     stage <- max.col(prob, ties.method = "first")
+    colnames(prob) <- paste0("p_stage_", 0:9)
     data.frame(id = data$subjects[data$id], day = data$day, subtype = chosen,
                subtype_probability = mix$weights[cbind(data$id, chosen)],
                stage = stage - 1L, stage_probability = prob[cbind(seq_along(stage), stage)],
-               expected_stage = drop(prob %*% (0:9)))
+               expected_stage = drop(prob %*% (0:9)), prob)
+}
+
+# Spread only clustered labels. Markers stay at their estimated event times.
+event_labels_x <- function(x, gap = 1.4) {
+    cluster <- cumsum(c(TRUE, diff(x) >= gap))
+    ave(x, cluster, FUN = function(t) mean(t) + (seq_along(t) - (length(t)+1)/2)*gap)
+}
+
+# Each subtype starts at entry into S1, its first threshold event.
+plot_timelines <- function(timeline, subtypes, file) {
+    path <- timeline[timeline$stage > 0, ]
+    colours <- c(H = "#27500a", E = "#b5822a", P = "#993c1d")
+    neutral <- "#6b6b6b"
+    right <- (max(path$years_from_S1) %/% 5 + 1)*5 + .5
+    ticks <- seq(0, right, by = 5)
+    lanes <- rev(seq_len(nrow(subtypes))) - 1
+    top <- max(lanes) + 1.05
+    bottom <- -.65
+
+    # The 13.6 by 5.9 inch figure cropped to its labels at 120 dpi.
+    png(file, width = 1516, height = 643, res = 120, pointsize = 12, bg = "white")
+    on.exit(dev.off())
+    family <- if (identical(getOption("bitmapType"), "quartz")) "Verdana" else "sans"
+    par(mai = c(142.5, 175.5, 61.5, 10.5)/120, xaxs = "i", yaxs = "i", xpd = NA, family = family)
+    plot.new()
+    plot.window(c(-1, right), c(bottom, top))
+    dx <- (right+1)/(72*par("pin")[1])
+    dy <- (top-bottom)/(72*par("pin")[2])
+    # R measures line widths in 1/96 inch and circle radii in inches.
+    pt <- 96/72
+    dot <- function(x, y, diameter, fill, border, width) {
+        symbols(x, rep(y, length(x)), circles = rep(1, length(x)), inches = diameter/(2*72),
+                add = TRUE, bg = fill, fg = border, lwd = width*pt)
+    }
+
+    for (i in seq_along(lanes)) {
+        row <- subtypes[i, ]
+        z <- path[path$subtype == row$subtype, ]
+        z <- z[order(z$stage), ]
+        y <- lanes[i]
+        x <- z$years_from_S1
+        lab <- c(0, event_labels_x(x[-1]))
+        col <- colours[substr(z$event_on_entry, 1, 1)]
+        segments(0, y, max(x)+.4, y, col = "#c9ccd1", lwd = 3*pt, lend = "round")
+        dot(0, y, sqrt(180), NA, col[1], 2.2)
+        dot(x[-1], y, sqrt(170), col[-1], "white", 1.1)
+        text(lab, y+.17+3*dy, z$event_on_entry, adj = c(.5, 0), col = col, font = 2, cex = 13/12)
+        text(lab, y-.17-.7*dy, c("0y", sprintf("%.1fy", x[-1])), adj = c(.5, 1),
+             col = "#4d4d4d", cex = 11/12)
+        name <- c(paste("CT subtype", row$subtype), sprintf("%.1f%%", 100*row$proportion))
+        text(-1-18*dx, y+c(6,-7.6)*dy, name, adj = c(1, .5))
+    }
+
+    segments(-1, -.5, -1, max(lanes)+.5, col = "#333333", lwd = .8*pt)
+    segments(0, bottom, right, bottom, col = "#333333", lwd = .8*pt)
+    segments(ticks, bottom, ticks, bottom-3.5*dy, lwd = .8*pt, lend = "butt")
+    text(ticks, bottom-7*dy, ticks, adj = c(.5, 1))
+    text((right-1)/2, bottom-22.5*dy, "Cumulative mean time since the first event (years)",
+         adj = c(.5, 1), cex = 15/12)
+    title <- sprintf("CT-SuStaIn progression timelines (K=%d)", length(lanes))
+    text(-1, top+16*dy, title, adj = c(0, 0), cex = 18/12)
+    key <- c("Subsequent events", "First event (year 0)")
+    widths <- strwidth(key, cex = 11.5/12)
+    x2 <- right - 11*dx - widths[2]
+    x1 <- x2 - (1.4+2+.4)*11.5*dx - widths[1]
+    dot(x1-1.4*11.5*dx, top+16.5*dy, 11, neutral, neutral, 1)
+    dot(x2-1.4*11.5*dx, top+16.5*dy, 11, NA, neutral, 2)
+    text(c(x1,x2), top+16.5*dy, key, adj = 0, cex = 11.5/12)
+
+    caption <- c("Year 0 marks entry into S1. The gap between consecutive events shows the mean time spent in the intervening stage.",
+                 "H = hippocampus, E = entorhinal cortex, P = parietal region. The number after each letter gives the z-score threshold.")
+    text(-1, bottom-c(59,72.2)*dy, caption, adj = c(0, .5), col = neutral, cex = 11/12)
 }

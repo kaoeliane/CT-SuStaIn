@@ -13,7 +13,7 @@ source(file.path(CT_ROOT, "ct_sustain.R"), local = TRUE)
 
 # Fit the three-step model with two subtypes.
 visits <- read_ct_visits(file.path(CT_ROOT, "visits.csv"))
-fit <- ct_search(visits, subtypes = 2L, seed = 913092703L)
+fit <- ct_search(visits, subtypes = 2L, seed = 41827L)
 
 # Assign one subtype per participant and one stage per visit.
 assignments <- ct_posteriors(visits, fit)
@@ -48,13 +48,15 @@ timeline <- do.call(rbind, lapply(seq_along(fit$orders), function(k) {
 cat("\nEstimated subtypes and mean progression times in years\n")
 print(subtypes, digits=4, row.names=FALSE, width=100)
 cat("\nVisit assignments for ", people$id[1], "\n", sep="")
-print(assignments[assignments$id == people$id[1], ], digits=4, row.names=FALSE, width=100)
+print(assignments[assignments$id == people$id[1], 1:7], digits=4, row.names=FALSE, width=100)
 cat("\nProgression timeline for subtype ", people$subtype[1], "\n", sep="")
 print(timeline[timeline$subtype == people$subtype[1], ], digits=4, row.names=FALSE)
 
 out <- file.path(CT_ROOT, "results")
 dir.create(out, showWarnings=FALSE)
+saveRDS(fit, file.path(out, "fit.rds"), version = 2)
 write.csv(subtypes, file.path(out, "subtypes.csv"), row.names=FALSE)
 write.csv(assignments, file.path(out, "assignments.csv"), row.names=FALSE)
 write.csv(timeline, file.path(out, "timeline.csv"), row.names=FALSE)
+plot_timelines(timeline, subtypes, file.path(out, "timelines.png"))
 message("Results saved in ", out)
