@@ -1,8 +1,8 @@
 # CT-SuStaIn in R
 
-A worked example of the **three-step estimator** for continuous-time subtyping and staging. Given irregularly spaced biomarker measurements, the model estimates each participant's subtype, their stage at each visit and the mean time between events for each subtype.
+This example shows how to fit CT-SuStaIn to longitudinal biomarker data in R. The model estimates one subtype per participant, a stage at each visit and the mean time between successive events within each subtype.
 
-The example uses synthetic measurements and visit schedules for **900 participants with nine visits each**. It contains no participant data from ADNI. The scope is a single fit of the original three-step model. The later joint estimator and the full study analyses are outside this example.
+The dataset contains simulated measurements of three biomarkers for **900 participants**, each with **nine irregularly spaced visits**.
 
 ## Run the example
 
@@ -79,7 +79,7 @@ S0 precedes the first event. The first-to-last event time sums S1 through S8. S9
 
 [visits.csv](visits.csv) contains one row per visit. The `id` column identifies the participant. The `day` column records elapsed days since the first visit, including fractional days. The model converts gaps to years using 365.25 days per year. The remaining columns contain the simulated z scores `H`, `E` and `P`.
 
-[ct_sustain.R](ct_sustain.R) implements the following three steps. The example specifies two subtypes in advance and sets the search seed to `913092703`. It estimates both the subtype shares and the transition rates from the observations.
+[example.R](example.R) fits two subtypes using the functions in [ct_sustain.R](ct_sustain.R) and sets the search seed to `913092703`.
 
 1. Search for event orders from four starting points using a uniform distribution over initial stages. Refine the continuous parameters and retain the best preliminary fit.
 2. Use first visits to estimate a shared initial-stage distribution, with a total smoothing weight of 2 spread evenly over S0 through S9.
@@ -90,8 +90,8 @@ S0 precedes the first event. The first-to-last event time sums S1 through S8. S9
 
 The synthetic cohort includes 540 participants of subtype 1 and 360 of subtype 2. Visits are spaced 0.25 to 1.75 years apart. Stage durations are exponential. Biomarker means follow piecewise linear trajectories evaluated at stage midpoints, with a terminal z score of 4. Conditional on subtype and stage, measurement errors are independent standard normals.
 
-The visit schedules and random draws come from simulation 2203 of an earlier design. That example was selected for near-median stage-duration error and subtype accuracy, and a close estimate of the difference in progression times. For this demonstration, we changed the subtype shares and scaled the mean durations of S1 through S8 within each subtype to span 15 and 20 years. The original selection criteria apply only to the earlier design.
+We selected the visit schedules and random draws (simulation ID `2203`) for near-median stage-duration error and subtype accuracy and a small error in the estimated difference in progression times. We then set the subtype proportions to 60% and 40% and scaled the mean durations of S1 through S8 to total 15 and 20 years, respectively.
 
-The supplied CSV contains the observations only. Running the R script repeats the fit on these data. The simulation generator and individual latent labels are not required for fitting and are omitted.
+The script fits the model using only the visit times and biomarker measurements in `visits.csv`.
 
 </details>
