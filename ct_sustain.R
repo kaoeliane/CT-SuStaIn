@@ -1,4 +1,4 @@
-# Three-step CT-SuStaIn for longitudinal z scores. Only standard R is needed.
+# Three-step CT-SuStaIn for longitudinal z scores.
 # Events run from H1 to H3, E1 to E3 and P1 to P3. Stages run from 0 to 9.
 events <- paste0(rep(c("H", "E", "P"), each = 3L), 1:3)
 
@@ -47,7 +47,7 @@ emission <- function(data, order) {
 }
 
 # Uniformization gives all exp(Q * gap) values from the same small matrix powers.
-# q is held fixed when differentiating this identity. Equal rates are allowed.
+# q is held fixed when differentiating this identity.
 transitions <- function(data, rates) {
     q <- max(rates)
     B <- diag(10)
@@ -103,7 +103,8 @@ forward <- function(data, e, tr, pi, save = FALSE) {
 }
 
 # Reverse the forward recursion and the recurrence B^k = B^(k-1) B.
-# diag(d log L / d Q) is exposure; the superdiagonal times the rate is count.
+# The diagonal of d log L / d Q gives expected time in each stage.
+# Multiply each superdiagonal entry by its rate to get the expected transition count.
 path_statistics <- function(data, e, tr, fw, responsibility, rates) {
     b <- matrix(1, data$n, 10L)
     G <- matrix(0, nrow(data$x), 100L)
@@ -237,8 +238,7 @@ polish <- function(objective, start, penalized) {
             second <- trial(opt$par, 1e-15, 1e-9, 2000L, 10L)
             if (second$value <= opt$value) opt <- second
         }
-        # R may end a line search at a stationary point. Let L-BFGS-B test
-        # its projected gradient there at the study's acceptance tolerance.
+        # If the line search stops early, restart L-BFGS-B with a projected gradient tolerance of 0.001.
         if (opt$convergence == 52L) {
             restart <- trial(opt$par, 1e-15, .001, 2000L, 10L)
             if (restart$convergence == 0L && restart$value <= opt$value + 1e-10) opt <- restart
@@ -315,7 +315,7 @@ random_legal_order <- function() {
 
 random_starts <- function(seed, subtypes) {
     stopifnot(length(subtypes) == 1L, subtypes %in% 1:5)
-    # Keep the example reproducible without changing later draws in the session.
+    # Set the seed locally and restore the session's random state on exit.
     kind <- RNGkind()
     old_seed <- get0(".Random.seed", envir = .GlobalEnv)
     on.exit({
@@ -358,7 +358,7 @@ em_start <- function(data, start, get_emission) {
     stationary <- 0L
     state <- function() evaluate_rates(data, lapply(orders, get_emission), rates, fractions, pi)
     fit <- state()
-    # The simulation search uses the unpenalized likelihood in step 1.
+    # Step 1 uses the unpenalized likelihood.
     for (i in seq_len(nrow(start$sweeps))) {
         old <- fit$ll
         fractions <- fit$fractions
@@ -409,7 +409,7 @@ neighbors <- function(order) {
 }
 
 # Each matrix contains participant log likelihoods, with one column per legal order.
-# The best remaining order for each individual bounds every joint completion.
+# Sum the best log likelihoods across participants to bound the total from above.
 best_joint <- function(columns, fractions) {
     k <- length(columns)
     add_logs <- function(a, b) {
@@ -489,12 +489,12 @@ ct_search <- function(data, subtypes = 2L, seed = 913092703L) {
     for (moves in 0:8) {
         scan <- scan_joint(data, orders, fit$point, pi, get_emission)
         if (scan$gain <= 1e-6) break
-        if (moves == 8L) stop("Final sequence search exceeded the move budget.")
+        if (moves == 8L) stop("Order search did not converge within 8 moves.")
         orders <- scan$orders
         fit <- polish(fixed_objective(data, orders, pi), fit$point, TRUE)
     }
     if (max(abs(fit$gradient)) > .001)
-        stop("Final rate and fraction score exceeded the study tolerance.")
+        stop("Final gradient exceeded the tolerance of 0.001.")
     pars <- decode(fit$point)
     # Give the fitted sequences stable labels using the event IDs alone.
     idx <- order(vapply(orders, sequence_key, ""), method = "radix")

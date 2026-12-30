@@ -11,8 +11,7 @@ CT_ROOT <- local({
 })
 source(file.path(CT_ROOT, "ct_sustain.R"), local = TRUE)
 
-# Fit the three-step model to the full set of visits. The number of subtypes
-# is specified in advance. No subtype or stage labels are supplied.
+# Fit the three-step model with two subtypes.
 visits <- read_ct_visits(file.path(CT_ROOT, "visits.csv"))
 fit <- ct_search(visits, subtypes = 2L, seed = 913092703L)
 
